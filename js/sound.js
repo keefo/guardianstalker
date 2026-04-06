@@ -185,10 +185,15 @@ class SoundManager {
 
   // ── Enemy alert (preparation siren) ────────────────────────────
 
-  startAlert() {
-    if (this._alertNode) return;
+  startAlert(distFactor = 1.0) {
     if (!this._ensureCtx()) return;
     const c = this.ctx;
+    const targetGain = 0.12 * distFactor;
+    if (this._alertNode) {
+      // Just update volume directly — no scheduled API to avoid per-frame clicks
+      this._alertNode.gain.gain.value = targetGain;
+      return;
+    }
 
     const osc = c.createOscillator();
     osc.type = 'square';
@@ -208,7 +213,7 @@ class SoundManager {
     filter.frequency.value = 1200;
 
     const gain = c.createGain();
-    gain.gain.value = 0.12;
+    gain.gain.value = targetGain;
 
     osc.connect(filter);
     filter.connect(gain);
@@ -240,8 +245,8 @@ class SoundManager {
 
     const osc = c.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(60 + Math.random() * 20, t);
-    osc.frequency.exponentialRampToValueAtTime(30, t + 0.05);
+    osc.frequency.setValueAtTime(300 + Math.random() * 80, t);
+    osc.frequency.exponentialRampToValueAtTime(120, t + 0.05);
 
     const gain = c.createGain();
     gain.gain.setValueAtTime(0.08, t);

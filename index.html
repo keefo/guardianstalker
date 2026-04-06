@@ -22,34 +22,24 @@
         </div>
     </div>
 
-    <!-- Core modules -->
-    <script src="js/utils.js"></script>
-    <script src="js/physics.js"></script>
-    <script src="js/terrain.js"></script>
-    <script src="js/mapgen.js"></script>
-    <script src="js/chunkmanager.js"></script>
-    <script src="js/camera.js"></script>
-    <script src="js/minimap.js"></script>
-    <script src="js/kinematics.js"></script>
-    <script src="js/input.js"></script>
-    <script src="js/renderer.js"></script>
-    <script src="js/leg.js"></script>
-    <script src="js/gait.js"></script>
-    <script src="js/sound.js"></script>
-    <script src="js/guardian.js"></script>
-    <script src="js/enemy.js"></script>
-    <script src="js/world.js"></script>
-    <script src="js/main.js"></script>
-
-    <!-- Cache bust: append timestamp to all script/style srcs -->
-    <script>
-        const bust = '?t=' + Date.now();
-        document.querySelectorAll('script[src], link[rel=stylesheet]').forEach(el => {
-            const attr = el.src ? 'src' : 'href';
-            const url = el.getAttribute(attr);
-            if (url && !url.includes('?')) el.setAttribute(attr, url + bust);
-        });
-        document.getElementById('hud-version').textContent = 'v' + window.GAME_VERSION;
-    </script>
+    <!-- Core modules — bump ?v= number after any code change to bust browser cache -->
+    <script src="js/utils.js?v=55"></script>
+    <script src="js/physics.js?v=55"></script>
+    <script src="js/terrain.js?v=55"></script>
+    <script src="js/mapgen.js?v=55"></script>
+    <script src="js/chunkmanager.js?v=55"></script>
+    <script src="js/camera.js?v=55"></script>
+    <script src="js/minimap.js?v=55"></script>
+    <script src="js/kinematics.js?v=55"></script>
+    <script src="js/input.js?v=55"></script>
+    <script src="js/renderer.js?v=55"></script>
+    <script src="js/leg.js?v=55"></script>
+    <script src="js/gait.js?v=55"></script>
+    <script src="js/sound.js?v=55"></script>
+    <script src="js/guardian.js?v=55"></script>
+    <script src="js/enemy.js?v=55"></script>
+    <script src="js/world.js?v=55"></script>
+    <script src="js/main.js?v=55"></script>
+    <script>document.getElementById('hud-version').textContent = 'v' + window.GAME_VERSION;</script>
 </body>
 </html>

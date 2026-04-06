@@ -24,12 +24,12 @@ const WORLD_SEED       = 0xDEADBEEF;
  * scatter object on top (independent of the tile fractions above).
  */
 const TERRAIN_MIX = Object.freeze({
-    grassFrac: 0.10,
-    dirtFrac:  0.10,
-    waterFrac: 0.70,
-    sandFrac:  0.05,
-    rockFrac:  0.02,   // fraction of walkable tiles → RockObject
-    treeFrac:  0.03,   // fraction of walkable tiles → TreeObject
+    grassFrac: 1.00,
+    dirtFrac:  0.00,
+    waterFrac: 0.00,
+    sandFrac:  0.00,
+    rockFrac:  0.00,   // fraction of walkable tiles → RockObject
+    treeFrac:  0.00,   // fraction of walkable tiles → TreeObject
 });
 
 /** Noise frequency: smaller = larger, smoother terrain features. */
@@ -166,8 +166,9 @@ class ChunkGenerator {
             const t = walkable[i]; walkable[i] = walkable[j]; walkable[j] = t;
         }
 
-        const treeCount = Math.floor(walkable.length * TERRAIN_MIX.treeFrac);
-        const rockCount = Math.floor(walkable.length * TERRAIN_MIX.rockFrac);
+        const treeCount    = Math.floor(walkable.length * TERRAIN_MIX.treeFrac);
+        const rockCount    = Math.floor(walkable.length * TERRAIN_MIX.rockFrac);
+        const campfireCount = (data.cx === 0 && data.cy === 0) ? 1 : 0;  // one camp, at origin chunk only
         let   fi = 0;
 
         // ── Trees (min spacing of ~2 tiles enforced) ──────────────────────────
@@ -205,15 +206,76 @@ class ChunkGenerator {
             const wy  = originY + ty * TILE_SIZE + 8 + Math.floor(rng() * 16);
             data.scatterObjects.push(new RockObject(wx, wy, rng));
         }
+        // ── Campfire (1 per chunk, random walkable tile) ─────────────────────
+        if (campfireCount > 0 && fi < walkable.length) {
+            const idx = walkable[fi++];
+            const tx  = idx % TILES_PER_CHUNK;
+            const ty  = (idx / TILES_PER_CHUNK) | 0;
+            const wx  = originX + tx * TILE_SIZE + TILE_SIZE / 2;
+            const wy  = originY + ty * TILE_SIZE + TILE_SIZE / 2;
+            data.scatterObjects.push(new CampfireObject(wx, wy, rng));
+        }
     }
-
-    // ── Spawn point ───────────────────────────────────────────────────────────
 
     /** Chunk centre is always walkable grass — safe spawn point. */
     getSpawnPoint(cx, cy) {
         return {
             x: cx * CHUNK_SIZE + CHUNK_SIZE / 2,
             y: cy * CHUNK_SIZE + CHUNK_SIZE / 2
+        };
+    }
+
+    /**
+     * Return the world {x,y} where the campfire in chunk (cx,cy) is placed.
+     * Replays the identical RNG + tile-assignment sequence used by generate()
+     * so the result always matches the actual scatter position.
+     */
+    getCampfirePosition(cx, cy) {
+        const seed   = hashCoords(cx, cy, this._worldSeed);
+        const rng    = mulberry32(seed);
+        const worldX = cx * CHUNK_SIZE;
+        const worldY = cy * CHUNK_SIZE;
+
+        // Reproduce tile assignment (deterministic, no rng)
+        const { _n0: n0, _n1: n1 } = this;
+        const N  = TILES_PER_CHUNK * TILES_PER_CHUNK;
+        const nv = new Float32Array(N);
+        for (let ty = 0; ty < TILES_PER_CHUNK; ty++) {
+            for (let tx = 0; tx < TILES_PER_CHUNK; tx++) {
+                const wtx = cx * TILES_PER_CHUNK + tx;
+                const wty = cy * TILES_PER_CHUNK + ty;
+                const x   = wtx * NOISE_SCALE;
+                const y   = wty * NOISE_SCALE;
+                nv[ty * TILES_PER_CHUNK + tx] = n0(x, y) * 0.67 + n1(x * 2, y * 2) * 0.33;
+            }
+        }
+        const sorted   = Array.from({ length: N }, (_, i) => i).sort((a, b) => nv[a] - nv[b]);
+        const wEnd     = Math.floor(N * TERRAIN_MIX.waterFrac);
+        const waterSet = new Set();
+        for (let i = 0; i < wEnd; i++) waterSet.add(sorted[i]);
+
+        // Walkable tiles in same iteration order as _scatter()
+        const walkable = [];
+        for (let ty = 0; ty < TILES_PER_CHUNK; ty++) {
+            for (let tx = 0; tx < TILES_PER_CHUNK; tx++) {
+                if (!waterSet.has(ty * TILES_PER_CHUNK + tx))
+                    walkable.push(ty * TILES_PER_CHUNK + tx);
+            }
+        }
+
+        // Fisher-Yates with the same rng (no prior rng calls made in generate())
+        for (let i = walkable.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            const t = walkable[i]; walkable[i] = walkable[j]; walkable[j] = t;
+        }
+
+        // treeFrac=0, rockFrac=0 → fi stays 0 → campfire is placed at walkable[0]
+        const idx = walkable[0];
+        const ftx = idx % TILES_PER_CHUNK;
+        const fty = (idx / TILES_PER_CHUNK) | 0;
+        return {
+            x: worldX + ftx * TILE_SIZE + TILE_SIZE / 2,
+            y: worldY + fty * TILE_SIZE + TILE_SIZE / 2,
         };
     }
 }

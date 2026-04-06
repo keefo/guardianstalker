@@ -205,7 +205,147 @@ class RockObject extends ScatterObject {
     }
 }
 
-// ── TreeObject ────────────────────────────────────────────────────────────────
+// ── CampfireObject ───────────────────────────────────────────────────────────
+
+class CampfireObject extends ScatterObject {
+    constructor(x, y, rng) {
+        super(x, y);
+        this.dead       = false;
+        this.durability = 99999; // indestructible
+        this.radius     = 18;
+        // Randomise log angles slightly per instance
+        this._logAngle  = rng() * Math.PI;
+        this._seed      = rng() * 1000;
+        this._scale     = 2.0;  // uniform scale multiplier
+    }
+
+    register(physics) {
+        if (this.physicsBody) return;
+        const sx = this.x, sy = this.y, sr = this.radius;
+        this.physicsBody = physics.addCircle(
+            this, () => ({ x: sx, y: sy }), () => sr, Layer.WALL
+        );
+    }
+
+    render(ctx) {
+        if (this.dead) return;
+        const t = (performance.now() * 0.001 + this._seed);
+
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.scale(this._scale, this._scale);
+
+        // ── Stone ring ────────────────────────────────────────────────────────
+        const stoneCount = 15;
+        for (let i = 0; i < stoneCount; i++) {
+            const a = (i / stoneCount) * Math.PI * 2;
+            const sx2 = Math.cos(a) * this.radius;
+            const sy2 = Math.sin(a) * this.radius;
+            ctx.save();
+            ctx.translate(sx2, sy2);
+            ctx.rotate(a);
+            // Elongated oval stone — wider along the ring tangent
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 8, 5.5, 0, 0, Math.PI * 2);
+            ctx.fillStyle = '#8a8a8a';
+            ctx.fill();
+            ctx.strokeStyle = '#4a4a4a';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            // Small highlight
+            ctx.beginPath();
+            ctx.ellipse(-1.5, -1.5, 2.8, 1.6, 0.5, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.18)';
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // ── Logs (4 logs radiating from centre) ──────────────────────────────
+        ctx.save();
+        ctx.rotate(this._logAngle);
+        for (let li = 0; li < 4; li++) {
+            ctx.save();
+            ctx.rotate(li * Math.PI * 0.5);
+            // Log body
+            ctx.beginPath();
+            ctx.roundRect(-12, -3, 22, 6, 2.5);
+            ctx.fillStyle = '#5a3010';
+            ctx.fill();
+            ctx.strokeStyle = '#3a1a05';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            // Log grain lines
+            ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+            ctx.lineWidth = 0.8;
+            for (let g = -8; g <= 8; g += 5) {
+                ctx.beginPath();
+                ctx.moveTo(g, -3);
+                ctx.lineTo(g + 1, 3);
+                ctx.stroke();
+            }
+            // End cap highlight
+            ctx.beginPath();
+            ctx.arc(10, 0, 3, 0, Math.PI * 2);
+            ctx.fillStyle = '#7a4820';
+            ctx.fill();
+            ctx.restore();
+        }
+        ctx.restore();
+
+        // ── Embers (charcoal glow at base) ────────────────────────────────────
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,80,0,0.7)`;
+        ctx.fill();
+        // Charcoal dots
+        for (let ci = 0; ci < 6; ci++) {
+            const ca = (ci / 6) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ca) * 3.5, Math.sin(ca) * 3.5, 1.5, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(255,${120 + ci * 15},0,0.9)`;
+            ctx.fill();
+        }
+
+        // ── Flame layers (5 flickering layers) ───────────────────────────────
+        const flames = [
+            { h: 22, w: 13, r: 255, g: 100, b: 0,   phase: 0    },
+            { h: 18, w: 10, r: 255, g: 140, b: 0,   phase: 0.8  },
+            { h: 14, w:  8, r: 255, g: 190, b: 10,  phase: 1.6  },
+            { h: 10, w:  5, r: 255, g: 220, b: 60,  phase: 2.4  },
+            { h:  6, w:  3, r: 255, g: 255, b: 180, phase: 3.2  },
+        ];
+        for (const f of flames) {
+            const flicker = 0.8 + 0.2 * Math.sin(t * 7 + f.phase);
+            const h = f.h * flicker;
+            const w = f.w * (0.85 + 0.15 * Math.sin(t * 9 + f.phase));
+            const wobble = Math.sin(t * 5 + f.phase) * 2.5;
+
+            ctx.save();
+            ctx.translate(wobble, 0);
+            ctx.beginPath();
+            ctx.moveTo(0, -h);
+            ctx.bezierCurveTo( w,  -h * 0.5,  w,  0,  0,  3);
+            ctx.bezierCurveTo(-w,  0,         -w, -h * 0.5,  0, -h);
+            ctx.closePath();
+            ctx.fillStyle = `rgba(${f.r},${f.g},${f.b},0.85)`;
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // ── Warm glow halo (very subtle) ──────────────────────────────────────
+        const glowR = 38 + 6 * Math.sin(t * 3);
+        const grd = ctx.createRadialGradient(0, 0, 4, 0, 0, glowR);
+        grd.addColorStop(0,   'rgba(255,120,0,0.22)');
+        grd.addColorStop(1,   'rgba(255,80,0,0)');
+        ctx.beginPath();
+        ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+        ctx.fillStyle = grd;
+        ctx.fill();
+
+        ctx.restore();
+    }
+}
+
 
 class TreeObject extends ScatterObject {
     /**

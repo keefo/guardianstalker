@@ -34,8 +34,11 @@ class Game {
         this.height = 0;
 
         // Respawn
-        this._enemyRespawnTimer = 0;
+        this._enemyRespawnTimers = [];
         this._prevFirePressed = false;
+
+        // Low-HP damage pulse
+        this._damagePulseTimer = 0;
         
         this.init();
     }
@@ -126,16 +129,43 @@ class Game {
         this.guardian.world   = this.world;
         this.guardian.physics = this.physics;
 
-        // Spawn enemy 350 px away from the player
-        this.enemy = new GuardianEnemy(spawnPt.x + 350, spawnPt.y + 100);
-        this._enemyBody = this.physics.addCircle(
-            this.enemy,
-            () => this.enemy.position,
-            () => this.enemy.bodyRadius,
-            Layer.ENEMY
-        );
-        this.enemy.world   = this.world;
-        this.enemy.physics = this.physics;
+        // Spawn enemy camp at the campfire in chunk (0,0)
+        const campPos = _tempGen.getCampfirePosition(0, 0);
+        const campConfigs = [
+            { role: 'watcher',   dx:  35, dy:  35 },
+            { role: 'patroller', dx: 130, dy:   0 },
+        ];
+        this.enemies = [];
+        this._enemyBodies = [];
+        for (const cfg of campConfigs) {
+            const e = new GuardianEnemy(campPos.x + cfg.dx, campPos.y + cfg.dy);
+            e.role    = cfg.role;
+            e.campPos = campPos;
+            if (cfg.role === 'patroller') e.orbitAngle = Math.atan2(cfg.dy, cfg.dx);
+            if (cfg.role === 'watcher') {
+                // Store fixed anchor offset so the turret stays locked in place
+                e._watchAnchorDx = cfg.dx;
+                e._watchAnchorDy = cfg.dy;
+            }
+            // Face away from the player spawn
+            e.rotation = Math.atan2(
+                (campPos.y + cfg.dy) - spawnPt.y,
+                (campPos.x + cfg.dx) - spawnPt.x
+            );
+            e.wanderAngle = e.rotation;
+            for (const leg of e.legs) leg.initPlantedPos(e.position, e.rotation);
+            const body = this.physics.addCircle(e, () => e.position, () => e.bodyRadius, Layer.ENEMY);
+            e.world   = this.world;
+            e.physics = this.physics;
+            this.enemies.push(e);
+            this._enemyBodies.push(body);
+            this._enemyRespawnTimers.push(0);
+        }
+        // Wire up squad communication
+        if (this.enemies.length === 2) {
+            this.enemies[0].squadmates = [this.enemies[1]];
+            this.enemies[1].squadmates = [this.enemies[0]];
+        }
 
         // Create chunk manager — generates + loads world chunks around the player
         this.chunkManager = new ChunkManager(this.world, this.physics);
@@ -286,9 +316,12 @@ class Game {
         if (this.guardian.dead && fireJustPressed) {
             this.guardian.dead = false;
             this.guardian.hp = this.guardian.maxHp;
+            this.guardian.armorHp = this.guardian.armorMax;
+            this.guardian.armorBroken = false;
             this.guardian.battery = this.guardian.batteryMax;
             this.guardian.batteryDepleted = false;
             this.guardian.isFiring = false;
+            this.guardian._regenTimer = 0;
             // Re-use the same spawn point for respawn (consistent starting room)
             const _sp = this.chunkManager._gen.getSpawnPoint(0, 0);
             this.guardian.position.x = _sp.x;
@@ -304,37 +337,51 @@ class Game {
         }
 
         // --- Enemy auto-respawn ---
-        if (this.enemy.dead) {
-            this._enemyRespawnTimer += dt;
-            if (this._enemyRespawnTimer >= 2.0) {
-                this._enemyRespawnTimer = 0;
-                this.enemy.dead = false;
-                this.enemy.hp = this.enemy.maxHp;
-                this.enemy.battery = this.enemy.batteryMax;
-                this.enemy.batteryDepleted = false;
-                this.enemy.isFiring = false;
-                this.enemy.isBeingHit = false;
-                this.enemy.pushForce = { x: 0, y: 0 };
-                this.enemy.state = 'patrol';
-                this.enemy.stateTimer = 0;
-                this.enemy.wanderAngle = Math.random() * Math.PI * 2;
-                // Spawn 300–600 px away from the player in a random direction
-                const _angle  = Math.random() * Math.PI * 2;
-                const _dist   = 300 + Math.random() * 300;
-                const ex = this.guardian.position.x + Math.cos(_angle) * _dist;
-                const ey = this.guardian.position.y + Math.sin(_angle) * _dist;
-                this.enemy.position.x = ex;
-                this.enemy.position.y = ey;
-                this.enemy.velocity = { x: 0, y: 0 };
-                this.enemy.rotation = Math.random() * Math.PI * 2;
-                this.enemy.world   = this.world;
-                this.enemy.physics = this.physics;
-                for (const leg of this.enemy.legs) {
-                    leg.initPlantedPos(this.enemy.position, this.enemy.rotation);
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+            const enemy = this.enemies[ei];
+            if (enemy.dead) {
+                this._enemyRespawnTimers[ei] += dt;
+                if (this._enemyRespawnTimers[ei] >= 2.0) {
+                    this._enemyRespawnTimers[ei] = 0;
+                    enemy.dead = false;
+                    enemy.hp = enemy.maxHp;
+                    enemy.battery = enemy.batteryMax;
+                    enemy.batteryDepleted = false;
+                    enemy.isFiring = false;
+                    enemy.isBeingHit = false;
+                    enemy.pushForce = { x: 0, y: 0 };
+                    enemy.state = 'patrol';
+                    enemy.stateTimer = 0;
+                    enemy.alerted = false;
+                    enemy.wanderAngle = Math.random() * Math.PI * 2;
+                    if (enemy.role === 'watcher' && enemy.campPos) {
+                        // Snap back to exact anchor position
+                        enemy.position.x = enemy.campPos.x + enemy._watchAnchorDx;
+                        enemy.position.y = enemy.campPos.y + enemy._watchAnchorDy;
+                    } else if (enemy.campPos) {
+                        // Respawn back near the camp on the orbit ring
+                        const _rOff = enemy.role === 'patroller' ? enemy.orbitRadius : 40;
+                        const _rAng = Math.random() * Math.PI * 2;
+                        enemy.position.x = enemy.campPos.x + Math.cos(_rAng) * _rOff;
+                        enemy.position.y = enemy.campPos.y + Math.sin(_rAng) * _rOff;
+                    } else {
+                        const _angle = Math.random() * Math.PI * 2;
+                        const _dist  = 300 + Math.random() * 300;
+                        enemy.position.x = this.guardian.position.x + Math.cos(_angle) * _dist;
+                        enemy.position.y = this.guardian.position.y + Math.sin(_angle) * _dist;
+                    }
+                    enemy.velocity = { x: 0, y: 0 };
+                    // Face away from the player on respawn
+                    enemy.rotation = Math.atan2(
+                        enemy.position.y - this.guardian.position.y,
+                        enemy.position.x - this.guardian.position.x
+                    );
+                    enemy.wanderAngle = enemy.rotation;
+                    for (const leg of enemy.legs) leg.initPlantedPos(enemy.position, enemy.rotation);
                 }
+            } else {
+                this._enemyRespawnTimers[ei] = 0;
             }
-        } else {
-            this._enemyRespawnTimer = 0;
         }
 
         // Update camera
@@ -344,17 +391,45 @@ class Game {
         // Load / unload terrain chunks around the player
         this.chunkManager.update(this.guardian.position);
 
-        // Update Guardian
-        this.guardian.isFiring = this.guardian.dead ? false : this.input.isPressed('fire');
-        if (this.testMode) {
-            // Convert screen-space mouse to world-space for IK targeting
+        // Update Guardian — always pass mouse so head tracks cursor
+        // Charge-up logic: hold fire → wind-up 0.35s → then laser fires
+        if (this.guardian.dead) {
+            this.guardian.isFiring   = false;
+            this.guardian.isCharging = false;
+            this.guardian.chargeTimer = 0;
+        } else {
+            const wantFire = this.input.isPressed('fire');
+            if (!wantFire) {
+                // Button released — cancel everything
+                this.guardian.isFiring    = false;
+                this.guardian.isCharging  = false;
+                this.guardian.chargeTimer = 0;
+            } else if (this.guardian.batteryDepleted) {
+                // Depleted — wait for recharge, can't charge up
+                this.guardian.isCharging  = false;
+                this.guardian.chargeTimer = 0;
+            } else if (!this.guardian.isFiring) {
+                // Build up the charge
+                this.guardian.isCharging   = true;
+                this.guardian.chargeTimer += dt;
+                // Fire only once ALL orbs have reached the eye
+                if (this.guardian.chargeTimer >= this.guardian.chargeMax &&
+                    this.guardian._chargeOrbs.length === 0) {
+                    this.guardian.isCharging  = false;
+                    this.guardian.chargeTimer = 0;
+                    this.guardian.isFiring    = true;
+                    this.guardian._haloTimer  = 0.22; // trigger burst halo
+                }
+            }
+            // If isFiring is already true, keep it (battery logic stops it)
+        }
+        this.guardian.updateChargeEffect(dt);
+        {
             const screenMouse = this.input.getMousePosition();
             const mousePos = screenMouse
                 ? this.camera.screenToWorld(screenMouse.x, screenMouse.y)
                 : null;
             this.guardian.update(dt, moveX, moveY, this.testMode, mousePos);
-        } else {
-            this.guardian.update(dt, moveX, moveY, this.testMode);
         }
 
         // Wall collision
@@ -381,62 +456,115 @@ class Game {
             this.guardian.isFiring = false;
         }
 
-        // Laser vs bricks + enemy
-        this.enemy.isBeingHit = false;
+        // Laser vs bricks + enemies
+        for (const e of this.enemies) e.isBeingHit = false;
         if (this.guardian.isFiring && !this.guardian.dead) {
             Sound.startPlayerLaser();
+            // Recoil — push body opposite to laser direction
+            const recoilDir = this.guardian.headRotation + Math.PI;
+            this.guardian.applyKnockback(Math.cos(recoilDir), Math.sin(recoilDir), 0.5);
             const hit = this._resolveLaser(this.guardian, this._guardianBody);
+            // Impact point: physics hit position, or the mouse cursor on open ground
+            let impactX, impactY;
+            if (hit) {
+                impactX = hit.point.x;
+                impactY = hit.point.y;
+            } else {
+                const sm = this.input.getMousePosition();
+                const mp = sm ? this.camera.screenToWorld(sm.x, sm.y) : null;
+                if (mp) {
+                    impactX = mp.x;
+                    impactY = mp.y;
+                    // Shorten the rendered beam to the mouse position
+                    const ray = this.guardian.getLaserRay();
+                    const ddx = mp.x - ray.ox;
+                    const ddy = mp.y - ray.oy;
+                    this.guardian.laserHitDist = Math.sqrt(ddx * ddx + ddy * ddy);
+                }
+            }
+            if (impactX !== undefined) {
+                this.world.spawnGroundImpact(impactX, impactY);
+            }
             if (hit) {
                 if (hit.body.layer === Layer.WALL) {
                     hit.entity.applyLaserDamage(dt, this.world);
                 } else {
                     hit.entity.isBeingHit = true;
-                    hit.entity.hp = Math.max(0, hit.entity.hp - 30 * dt);
+                    hit.entity.hp = Math.max(0, hit.entity.hp - 120 * dt);
                 }
             }
         } else {
             Sound.stopPlayerLaser();
         }
 
-        // Check enemy death
-        if (!this.enemy.dead && this.enemy.hp <= 0) {
-            this.enemy.dead = true;
-            this.enemy.isFiring = false;
-            this.spawnDeathExplosion(this.enemy.position, ['#cc3333','#ff6633','#ffaa33','#5c1a1a','#ff4444','#ffdd66']);
-            Sound.playExplosion();
-            Sound.stopEnemyLaser();
-            Sound.stopAlert();
+        // Check enemy deaths
+        for (const enemy of this.enemies) {
+            if (!enemy.dead && enemy.hp <= 0) {
+                enemy.dead = true;
+                enemy.isFiring = false;
+                this.spawnDeathExplosion(enemy.position, ['#cc3333','#ff6633','#ffaa33','#5c1a1a','#ff4444','#ffdd66']);
+                Sound.playExplosion();
+            }
         }
 
         // Update world (particles)
         this.world.update(dt);
 
-        // Update enemy
-        if (!this.enemy.dead) {
-            // If player is dead, force patrol (no target to track)
-            if (this.guardian.dead && this.enemy.state !== 'patrol') {
-                this.enemy.state = 'patrol';
-                this.enemy.stateTimer = 0;
-                this.enemy.isFiring = false;
-                this.enemy.wanderAngle = this.enemy.rotation;
-            }
-            this.enemy.update(dt, this.guardian.dead ? null : this.guardian.position);
-            this.enemy.resolveWallCollision();
-        }
-
-        // Enemy laser vs bricks + player
-        if (this.enemy.isFiring && !this.enemy.dead) {
-            Sound.startEnemyLaser();
-            const hit = this._resolveLaser(this.enemy, this._enemyBody);
-            if (hit) {
-                if (hit.body.layer === Layer.WALL) {
-                    hit.entity.applyLaserDamage(dt, this.world);
-                } else {
-                    hit.entity.hp = Math.max(0, hit.entity.hp - 20 * dt);
+        // Update enemies
+        let anyEnemyFiring = false;
+        let anyEnemyAlert  = false;
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+            const enemy = this.enemies[ei];
+            if (!enemy.dead) {
+                if (this.guardian.dead && enemy.state !== 'patrol') {
+                    enemy.state = 'patrol';
+                    enemy.stateTimer = 0;
+                    enemy.alerted = false;
+                    enemy.isFiring = false;
+                    enemy.wanderAngle = enemy.rotation;
                 }
+                enemy.update(dt, this.guardian.dead ? null : this.guardian.position);
+                enemy.resolveWallCollision();
+
+                // Enemy laser
+                if (enemy.isFiring) {
+                    anyEnemyFiring = true;
+                    const hit = this._resolveLaser(enemy, this._enemyBodies[ei]);
+                    if (hit) {
+                        if (hit.body.layer === Layer.WALL) {
+                            hit.entity.applyLaserDamage(dt, this.world);
+                        } else if (hit.entity === this.guardian) {
+                            // Enemy hit player — apply armour logic (not self-fire)
+                            this.guardian.applyDamage(50, dt, false);
+                            // Knockback: push guardian away from the shooter
+                            const kbDx = this.guardian.position.x - enemy.position.x;
+                            const kbDy = this.guardian.position.y - enemy.position.y;
+                            const kbLen = Math.sqrt(kbDx * kbDx + kbDy * kbDy) || 1;
+                            this.guardian.applyKnockback(kbDx / kbLen, kbDy / kbLen, 0.4);
+                        } else {
+                            hit.entity.hp = Math.max(0, hit.entity.hp - 20 * dt);
+                        }
+                    }
+                }
+
+                if (enemy.state === 'prepare') anyEnemyAlert = true;
+            }
+        }
+        if (anyEnemyFiring) { Sound.startEnemyLaser(); } else { Sound.stopEnemyLaser(); }
+
+        // Low-HP fire pulses (≤30% health)
+        if (!this.guardian.dead && this.guardian.hp > 0 &&
+            this.guardian.hp / this.guardian.maxHp <= 0.30) {
+            this._damagePulseTimer -= dt;
+            if (this._damagePulseTimer <= 0) {
+                // Random pulse interval 0.1–0.5s
+                this._damagePulseTimer = 0.1 + Math.random() * 0.4;
+                const px = this.guardian.position.x + (Math.random() - 0.5) * this.guardian.bodyRadius * 2;
+                const py = this.guardian.position.y + (Math.random() - 0.5) * this.guardian.bodyRadius * 2;
+                this.world.spawnGroundImpact(px, py);
             }
         } else {
-            Sound.stopEnemyLaser();
+            this._damagePulseTimer = 0;
         }
 
         // Check player death
@@ -446,21 +574,12 @@ class Game {
             this.spawnDeathExplosion(this.guardian.position, ['#3498db','#2c3e50','#5dade2','#1a5276','#85c1e9','#ffdd66']);
             Sound.playExplosion();
             Sound.stopPlayerLaser();
-            // Enemy loses target — return to patrol
-            this.enemy.state = 'patrol';
-            this.enemy.stateTimer = 0;
-            this.enemy.isFiring = false;
-            this.enemy.wanderAngle = this.enemy.rotation;
             Sound.stopEnemyLaser();
             Sound.stopAlert();
         }
 
-        // Enemy alert siren
-        if (this.enemy.state === 'prepare') {
-            Sound.startAlert();
-        } else {
-            Sound.stopAlert();
-        }
+        // Alert siren
+        // Alert siren removed
     }
 
     /**
@@ -473,7 +592,9 @@ class Game {
         const ray  = shooter.getLaserRay();
         // Exclude dead bodies: deactivate their physics body so castRay skips them
         this._guardianBody.active = !this.guardian.dead;
-        this._enemyBody.active    = !this.enemy.dead;
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+            this._enemyBodies[ei].active = !this.enemies[ei].dead;
+        }
 
         const hits = this.physics.castRay(
             ray.ox, ray.oy, ray.dx, ray.dy,
@@ -518,22 +639,32 @@ class Game {
         // Player bar — bottom-left of canvas
         const playerX = pad;
         this._drawBar(ctx, playerX, this.height - pad - barH, barW, barH,
-            this.guardian.hp, this.guardian.maxHp, '#3498db', '#1a5276', 'PLAYER');
+            this.guardian.hp, this.guardian.maxHp, '#3498db', '#1a5276', 'HP');
+
+        // Armour bar
+        const armorColor = this.guardian.armorBroken ? '#666' : '#2ecc71';
+        this._drawBar(ctx, playerX, this.height - pad - barH * 2 - 6, barW, barH,
+            this.guardian.armorHp,
+            this.guardian.armorMax, armorColor, '#1a4a2e',
+            this.guardian.armorBroken ? 'ARMOR [BROKEN]' : 'ARMOR');
 
         // Player battery bar
-        this._drawBar(ctx, playerX, this.height - pad - barH * 2 - 6, barW, barH,
+        this._drawBar(ctx, playerX, this.height - pad - barH * 3 - 12, barW, barH,
             this.guardian.battery, this.guardian.batteryMax,
             this.guardian.batteryDepleted ? '#666' : '#f1c40f', '#5a4e1a', 'BATTERY');
 
-        // Enemy bar — bottom-right of canvas
-        const enemyX = this.width - pad - barW;
-        this._drawBar(ctx, enemyX, this.height - pad - barH, barW, barH,
-            this.enemy.hp, this.enemy.maxHp, '#cc3333', '#5c1a1a', 'ENEMY');
-
-        // Enemy battery bar
-        this._drawBar(ctx, enemyX, this.height - pad - barH * 2 - 6, barW, barH,
-            this.enemy.battery, this.enemy.batteryMax,
-            this.enemy.batteryDepleted ? '#666' : '#f1c40f', '#5a4e1a', 'BATTERY');
+        // Enemy bars — bottom-right, stacked per enemy
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+            const e = this.enemies[ei];
+            const stackOffset = ei * (barH * 2 + 10);
+            const enemyX = this.width - pad - barW;
+            const baseY  = this.height - pad - barH - stackOffset;
+            this._drawBar(ctx, enemyX, baseY, barW, barH,
+                e.hp, e.maxHp, '#cc3333', '#5c1a1a', ei === 0 ? 'ENEMY' : `ENEMY ${ei + 1}`);
+            this._drawBar(ctx, enemyX, baseY - barH - 4, barW, barH,
+                e.battery, e.batteryMax,
+                e.batteryDepleted ? '#666' : '#f1c40f', '#5a4e1a', 'BATTERY');
+        }
     }
 
     _drawBar(ctx, x, y, w, h, hp, maxHp, fgColor, bgColor, label) {
@@ -599,7 +730,9 @@ class Game {
 
         // Entities
         if (!this.guardian.dead) this.guardian.render(ctx, this.debugMode, this.testMode);
-        if (!this.enemy.dead)    this.enemy.render(ctx, this.debugMode);
+        for (const e of this.enemies) {
+            if (!e.dead) e.render(ctx, this.debugMode);
+        }
 
         this.camera.restore(ctx);
         // ── Screen-space pass (HUD) ────────────────────────────────────────────
@@ -612,7 +745,7 @@ class Game {
             ctx, this.width, this.height,
             this.camera, this.chunkManager,
             this.guardian.position,
-            this.enemy.dead ? null : this.enemy.position
+            this.enemies.find(e => !e.dead)?.position ?? null
         );
 
         // Respawn prompt

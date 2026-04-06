@@ -142,6 +142,69 @@ class Particle {
   }
 }
 
+class FireParticle {
+  constructor(x, y) {
+    this.x = x + (Math.random() - 0.5) * 40;
+    this.y = y + (Math.random() - 0.5) * 40;
+    const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.4;
+    const speed = 80 + Math.random() * 160;
+    this.vx = Math.cos(angle) * speed;
+    this.vy = Math.sin(angle) * speed;
+    this.life = 0.3 + Math.random() * 0.35;
+    this.maxLife = this.life;
+    this.size = 5 + Math.random() * 8;
+    const FIRE_COLORS = ['#ff6600','#ff4400','#ffaa00','#ff2200','#ffdd00','#ff8800'];
+    this.color = FIRE_COLORS[Math.floor(Math.random() * FIRE_COLORS.length)];
+    this.gravity = -120;
+  }
+  update(dt) {
+    this.vy += this.gravity * dt;
+    this.x  += this.vx * dt;
+    this.y  += this.vy * dt;
+    this.size = Math.max(0, this.size - 10 * dt);
+    this.life -= dt;
+  }
+  render(ctx) {
+    const alpha = Math.max(0, this.life / this.maxLife);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+class SmokeParticle {
+  constructor(x, y) {
+    this.x = x + (Math.random() - 0.5) * 140;
+    this.y = y + (Math.random() - 0.5) * 60;
+    this.vx = (Math.random() - 0.5) * 90;
+    this.vy = -70 - Math.random() * 110;
+    this.life = 0.9 + Math.random() * 1.0;
+    this.maxLife = this.life;
+    this.size = 28 + Math.random() * 44;
+    const g = 90 + Math.floor(Math.random() * 80);
+    this.color = `rgb(${g},${g},${g})`;
+  }
+  update(dt) {
+    this.x    += this.vx * dt;
+    this.y    += this.vy * dt;
+    this.vy   *= (1 - 1.5 * dt);
+    this.size += 20 * dt;
+    this.life -= dt;
+  }
+  render(ctx) {
+    const alpha = Math.max(0, (this.life / this.maxLife) * 0.45);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = this.color;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
 class World {
   /**
    * @param {PhysicsWorld} physics  - engine to register brick / scatter bodies with
@@ -262,6 +325,12 @@ class World {
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
+  /** Spawn a fire+smoke ground-impact effect at (x, y). */
+  spawnGroundImpact(x, y) {
+    for (let i = 0; i < 6; i++) this.particles.push(new FireParticle(x, y));
+    if (Math.random() < 0.6) this.particles.push(new SmokeParticle(x, y));
+  }
+
   render(ctx) {
     // 1. Blit pre-rendered chunk canvases (single drawImage per chunk)
     for (const [, data] of this._loadedChunks) {
@@ -336,11 +405,13 @@ class World {
 
         // Debug tile-coordinate label (set TILE_DEBUG = true to enable)
         if (TILE_DEBUG) {
-          ctx.fillStyle = 'rgba(0,0,0,0.45)';
-          ctx.font = '6px monospace';
+          const TYPE_ABBR = ['G','D','S','R','W','T'];
+          const abbr = TYPE_ABBR[t] ?? '?';
+          ctx.fillStyle = t === TERRAIN.WATER ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.6)';
+          ctx.font = 'bold 8px monospace';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'top';
-          ctx.fillText(`${wtx},${wty}`, tx * TILE_SIZE + 2, ty * TILE_SIZE + 2);
+          ctx.fillText(`${abbr} ${wtx},${wty}`, tx * TILE_SIZE + 2, ty * TILE_SIZE + 2);
         }
       }
     }

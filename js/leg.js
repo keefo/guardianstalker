@@ -22,7 +22,7 @@ class Leg {
 
     // --- Tapered segment lengths ---
     // Shoulder segments are short (body connection), spine/claw use tapered formula
-    this.baseLength = 6;   // reduced to keep legs proportional to smaller body
+    this.baseLength = 4;   // reduced to keep legs proportional to smaller body
     this.segLengths = [];
     this.totalLength = 0;
     for (let i = 0; i < this.segmentCount; i++) {
